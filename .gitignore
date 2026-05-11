@@ -1,0 +1,10 @@
+﻿.env
+__pycache__/
+.pytest_cache/
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.xlsx
+*.pdf
+source/temp/
