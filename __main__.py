@@ -1,22 +1,82 @@
 import requests
 import re
 import io
+import sqlite3
 import pdfplumber
-import pandas as pd
 from bs4 import BeautifulSoup
-from os import path, makedirs
+from os import path
+from time import process_time
+from itertools import chain
+
+
 
 
 URL = "https://www.rpatyphoon.ru"
-OUTPUT_FOLDERNAME = "output"
-OUTPUT_PATH = path.join(path.abspath(path.dirname(__file__)), OUTPUT_FOLDERNAME)
-HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-}
+URL = URL.rstrip('/')
+DATABASE = "rpatyphoon.db"
+
+
+db_path = path.join(path.abspath(path.dirname(__file__)), DATABASE)
+
+conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
+conn.execute("PRAGMA journal_mode=WAL")
+conn.execute("PRAGMA synchronous=NORMAL")
+conn.execute("PRAGMA cache_size=-64000")
+conn.execute("PRAGMA temp_store=MEMORY")
+
+cursor = conn.cursor()
+
+cursor.execute('''CREATE TABLE IF NOT EXISTS regions (
+    r_name TEXT NOT NULL,
+    r_idx INTEGER PRIMARY KEY,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL
+)''')
+
+cursor.execute('''CREATE TABLE IF NOT EXISTS month_data (
+    year INTEGER NOT NULL,
+    month INTEGER NOT NULL,
+    r_idx INTEGER,
+    dep_date TEXT,
+    dep_days_to_meas INTEGER,
+    dep_max REAL,
+    dep_avg REAL,
+    vol_date TEXT,
+    vol_days_to_meas INTEGER,
+    vol_max REAL,
+    sb TEXT,
+    vol_avg REAL,
+    PRIMARY KEY (year, month, r_idx),
+    FOREIGN KEY (r_idx) REFERENCES regions(r_idx)
+)''')
+
+cursor.execute('''CREATE TABLE IF NOT EXISTS air_data (
+    year INTEGER NOT NULL,
+    month INTEGER NOT NULL,
+    r_idx INTEGER,
+    dep_date TEXT,
+    dep_days_to_meas INTEGER,
+    dep_max REAL,
+    dep_avg REAL,
+    dep_n_meas INTEGER,
+    vol_date TEXT,
+    vol_days_to_meas INTEGER,
+    vol_max REAL,
+    sb TEXT,
+    vol_avg REAL,
+    vol_n_meas INTEGER,
+    PRIMARY KEY (year, month, r_idx),
+    FOREIGN KEY (r_idx) REFERENCES regions(r_idx)
+)''')
+
+cursor.execute("CREATE INDEX IF NOT EXISTS idx_month_year_month ON month_data(year, month)")
+cursor.execute("CREATE INDEX IF NOT EXISTS idx_air_year_month ON air_data(year, month)")
+conn.commit()
+
 
 def get_links():
     try:
-        response = requests.get(f"{URL}/products/pollution-media.php", headers=HEADERS, timeout=10)
+        response = requests.get(f"{URL}/products/pollution-media.php", timeout=10)
         response.raise_for_status()
         
         soup = BeautifulSoup(response.text, 'lxml')
@@ -33,147 +93,240 @@ def get_links():
                 links[f"{y}-{m}"] = href
         
         return links
-    except Exception as e:
-        print(f"Ошибка получения списка бюллетеней: {e}")
+    except Exception:
         return {}
 
 
-def extract_tables(pdf, start_page, section_name):
-    data = []
-    is_air_section = section_name == "ВОЗДУХ"
-    
-    for current_page in range(start_page, len(pdf.pages)):
-        page = pdf.pages[current_page]
-        text = page.extract_text() or ""
+def f_value(value):
+    if not value or value == '' or value == '-':
+        return None
+    if value.isdigit():
+        return int(value)
+    try:
+        return float(value.replace(',', '.'))
+    except (ValueError, AttributeError):
+        return value
 
-        if current_page != start_page:
-            if not is_air_section and 'ТЕЛЕГРАММ"ВОЗДУХ"' in text:
-                break
-            if 'СПРАВКА ОБ ОБЪЕМНЫХ АКТИВНОСТЯХ' in text:
-                break
-
-        tables = page.extract_tables({
-            'vertical_strategy': 'lines',
-            'horizontal_strategy': 'lines',
-            'snap_tolerance': 5,
-            'join_tolerance': 5
-        })
-        
+def extract_data(pdf):
+    month, air = [], []
+    for page in pdf.pages[3:]:
+        tables = page.extract_tables()
+        if not tables: continue
         for table in tables:
             for row in table:
-                cleaned = [str(cell).strip() if cell else '' for cell in row]
-                
-                if not cleaned[0] or not re.match(r'^\d+\.$', cleaned[0]):
+                len_row = len(row)
+                if row[0] == '' or row[0] is None:
                     continue
-                
+                if len_row < 14 or not row[0].endswith('.'):
+                    continue
+
                 try:
-                    record = parse_row(cleaned, is_air_section)
-                    data.append(record)
-                except (IndexError, ValueError):
+                    d = {
+                        'r_name': row[1],
+                        'r_idx': f_value(row[2]),
+                        'lat': f_value(row[3]),
+                        'lon': f_value(row[4]),
+                        'dep_date': f_value(row[5]),
+                        'dep_days_to_meas': f_value(row[6]),
+                        'dep_max': f_value(row[7]),
+                        'dep_avg': f_value(row[8])
+                    }
+                    
+                    if len_row == 14:
+                        month.append({
+                            **d,
+                            'vol_date': f_value(row[9]),
+                            'vol_days_to_meas': f_value(row[10]),
+                            'vol_max': f_value(row[11]),
+                            'sb': f_value(row[12]),
+                            'vol_avg': f_value(row[13])
+                        })
+                    elif len_row == 16:
+                        air.append({
+                            **d,
+                            'dep_n_meas': f_value(row[9]),
+                            'vol_date': f_value(row[10]),
+                            'vol_days_to_meas': f_value(row[11]),
+                            'vol_max': f_value(row[12]),
+                            'sb': f_value(row[13]),
+                            'vol_avg': f_value(row[14]),
+                            'vol_n_meas': f_value(row[15])
+                        })
+
+                except AttributeError:
+                    print(f'AttributeError with value {row[1]} in row:\n{row}')
                     continue
-    
-    return data
+
+                except IndexError:
+                    print(f"IndexError with row: {row}")
+                    continue
+
+    return month, air
+
+def get_bulletin(href):
+    response = requests.get(URL+href, timeout=10)
+    response.raise_for_status()
+    with pdfplumber.open(io.BytesIO(response.content)) as pdf:
+        return extract_data(pdf)
 
 
-def parse_row(cleaned, is_air_section):
-    base = {
-        'point_num': cleaned[0].rstrip('.'),
-        'region': cleaned[1],
-        'index': cleaned[2] if len(cleaned) > 2 else '',
-        'latitude': cleaned[3] if len(cleaned) > 3 else '',
-        'longitude': cleaned[4] if len(cleaned) > 4 else '',
-    }
-    
-    if is_air_section and len(cleaned) >= 16:
-        return {
-            **base,
-            'dep_max': cleaned[7],
-            'dep_avg': cleaned[8],
-            'dep_measurements': cleaned[9],
-            'air_max': cleaned[12 if cleaned[13].lower() == 'ф' else 13],
-            'air_avg': cleaned[13 if cleaned[13].lower() == 'ф' else 14],
-            'air_measurements': cleaned[-1]
-        }
-    return {
-        **base,
-        'dep_max': cleaned[7],
-        'dep_avg': cleaned[8],
-        'air_max': cleaned[12] if cleaned[11].lower() == 'ф' else cleaned[11],
-        'air_avg': cleaned[13]
-    }
-
-
-def find_pages(pdf):
-    month = air = None
-    for i, page in enumerate(pdf.pages):
-        text = page.extract_text() or ""
-        if 'ТЕЛЕГРАММ "МЕСЯЦ"' in text:
-            month = i
-        if 'ТЕЛЕГРАММ "ВОЗДУХ"' in text:
-            air = i
-            break
-
-    return month or 3, air or (month + 3 if month else 6)
-
-def process_bulletin(period, href):
-    year, month = period.split('-')
-    full_url = URL.rstrip('/') + href
-    
-    try:
-        response = requests.get(full_url, headers=HEADERS, timeout=15)
-        response.raise_for_status()
-
-        with pdfplumber.open(io.BytesIO(response.content)) as pdf:
-            if not pdf:
-                print(f"Не удалось открыть PDF {period}: неверный пароль")
-                return period, [], []
-            
-            month_start, air_start = find_pages(pdf)
-            month_data = extract_tables(pdf, month_start, "МЕСЯЦ") if month_start < len(pdf.pages) else []
-            air_data = extract_tables(pdf, air_start, "ВОЗДУХ") if air_start < len(pdf.pages) else []
-            
-            for record in month_data:
-                record.update({'year': year, 'month': month})
-            for record in air_data:
-                record.update({'year': year, 'month': month})
-            
-            return period, month_data, air_data
-            
-    except Exception as e:
-        print(f"Ошибка обработки {period}: {str(e)[:100]}")
-        return period, [], []
-
-def main():
+def fill_db():
     links = get_links()
-    if not links:
-        return
-    
-    print(f"Найдено бюллетеней: {len(links)}")
-    
-    month_records = []
-    air_records = []
-    
-    for period, href in links.items():
-        _, month_data, air_data = process_bulletin(period, href)
-        month_records.extend(r for r in month_data if not r.get('dep_measurements'))
-        air_records.extend(r for r in air_data if r.get('air_measurements'))
-        break
+    conn.execute("BEGIN TRANSACTION")
+    for period, href in reversed(links.items()):
+        month_data, air_data = get_bulletin(href)
+        year, month = period.split('-')
 
-    if not month_records and not air_records:
-        print("Не удалось извлечь данные из бюллетеней")
-        return
+        cursor.executemany('INSERT OR REPLACE INTO regions (r_name, r_idx, lat, lon) VALUES (?, ?, ?, ?)',
+            [(r['r_name'], r['r_idx'], r['lat'], r['lon']) 
+                for r in chain(month_data, air_data) if r['r_name'] and r['r_idx']])
 
-    makedirs(OUTPUT_PATH, exist_ok=True)
-    output_file = path.join(OUTPUT_PATH, f"{period if period else 'bulletin'}.xlsx")
+        cursor.executemany('''INSERT OR IGNORE INTO month_data 
+            (year, month, r_idx, dep_max, dep_avg, dep_date, dep_days_to_meas,
+            vol_date, vol_days_to_meas, vol_max, sb, vol_avg)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
+                r['dep_date'], r['dep_days_to_meas'], r['vol_date'], 
+                r['vol_days_to_meas'], r['vol_max'], r['sb'], r['vol_avg'])
+                for r in month_data if r['r_idx']])
+
+        cursor.executemany('''INSERT OR IGNORE INTO air_data 
+            (year, month, r_idx, dep_max, dep_avg, dep_n_meas, dep_date, dep_days_to_meas,
+            vol_date, vol_days_to_meas, vol_max, sb, vol_avg, vol_n_meas)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
+                r['dep_n_meas'], r['dep_date'], r['dep_days_to_meas'],
+                r['vol_date'], r['vol_days_to_meas'], r['vol_max'], 
+                r['sb'], r['vol_avg'], r['vol_n_meas'])
+                for r in air_data if r['r_idx']])
+
+        conn.commit()
+    return 'db is loaded'
+
+
+def clear_db():
+    cursor.execute("DELETE FROM month_data")
+    cursor.execute("DELETE FROM air_data")
+    cursor.execute("DELETE FROM regions")
+    conn.commit()
+    return 'cleared'
+
+
+def create(year, month):
+    links = get_links()
+    period = f"{year}-{month}"
+    if period not in links:
+        return 'No data'
     
-    with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
-        if month_records:
-            pd.DataFrame(month_records).to_excel(writer, sheet_name='МЕСЯЦ', index=False)
-        if air_records:
-            pd.DataFrame(air_records).to_excel(writer, sheet_name='ВОЗДУХ', index=False)
+    month_data, air_data = get_bulletin(links[period])
+    cursor.executemany('INSERT OR REPLACE INTO regions (r_name, r_idx, lat, lon) VALUES (?, ?, ?, ?)',
+        [(r['r_name'], r['r_idx'], r['lat'], r['lon']) 
+            for r in chain(month_data, air_data) if r['r_name'] and r['r_idx']])
     
-    print(f"Сохранено: МЕСЯЦ={len(month_records)}, ВОЗДУХ={len(air_records)} -> {output_file}")
+    cursor.executemany('''INSERT OR IGNORE INTO month_data 
+        (year, month, r_idx, dep_max, dep_avg, dep_date, dep_days_to_meas,
+        vol_date, vol_days_to_meas, vol_max, sb, vol_avg)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
+            r['dep_date'], r['dep_days_to_meas'], r['vol_date'], 
+            r['vol_days_to_meas'], r['vol_max'], r['sb'], r['vol_avg'])
+            for r in month_data if r['r_idx']])
+
+    cursor.executemany('''INSERT OR IGNORE INTO air_data 
+        (year, month, r_idx, dep_max, dep_avg, dep_n_meas, dep_date, dep_days_to_meas,
+        vol_date, vol_days_to_meas, vol_max, sb, vol_avg, vol_n_meas)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
+            r['dep_n_meas'], r['dep_date'], r['dep_days_to_meas'],
+            r['vol_date'], r['vol_days_to_meas'], r['vol_max'], 
+            r['sb'], r['vol_avg'], r['vol_n_meas'])
+            for r in air_data if r['r_idx']])
+
+    conn.commit()
+    return 'done'
+
+
+def read(y, m):
+    month = cursor.execute('''SELECT *
+        FROM month_data m
+        WHERE m.year = ? AND m.month = ?''', (y, m)).fetchall()
+    air = cursor.execute('''SELECT *
+        FROM air_data a
+        WHERE a.year = ? AND a.month = ?''', (y, m)).fetchall()
+    return month + air
+
+
+def update(y, m, r_idx, **kwargs):
+    try:
+        if kwargs['vol_n_meas']:
+            cursor.execute('''UPDATE air_data SET dep_max = ?, dep_avg = ?, 
+                vol_max = ?, vol_avg = ? WHERE year = ? AND month = ? AND r_idx = ?''',
+                (kwargs['dep_max'], kwargs['dep_avg'],
+                kwargs['vol_max'], kwargs['vol_avg'], y, m, r_idx))
+        else:
+            cursor.execute('''UPDATE month_data SET dep_max = ?, dep_avg = ?, 
+                vol_max = ?, vol_avg = ? WHERE year = ? AND month = ? AND r_idx = ?''',
+                (kwargs['dep_max'], kwargs['dep_avg'],
+                kwargs['vol_max'], kwargs['vol_avg'], y, m, r_idx))
+        conn.commit()
+        return 'updated'
+    except Exception:
+        return 'not updated'
+
+
+def delete(y, m, r_idx=None):
+    try:
+        if r_idx:
+            cursor.execute("DELETE FROM month_data WHERE year = ? AND month = ? AND r_idx = ?", (y, m, r_idx))
+            cursor.execute("DELETE FROM air_data WHERE year = ? AND month = ? AND r_idx = ?", (y, m, r_idx))
+        else:
+            cursor.execute("DELETE FROM month_data WHERE year = ? AND month = ?", (y, m))
+            cursor.execute("DELETE FROM air_data WHERE year = ? AND month = ?", (y, m))
+        conn.commit()
+        return 'deleted'
+    except Exception:
+        return 'not deleted'
 
 
 if __name__ == "__main__":
-    main()
+    commands = '''fill_db - fill db
+clear - full clear db
+create - add row
+read - get row
+update - update row
+del - clear row'''
+    
+    while True:
+        try:
+            value = input(f'{commands}\n ? Enter a command - ')
+            start_time = process_time()
+        except KeyboardInterrupt:
+            exit()
+        
+        if 'fill_db' in value:
+            print(fill_db())
+        elif 'clear' in value:
+            print(clear_db())
+        elif 'create' in value or 'read' in value or 'update' in value or 'del' in value:
+            try:
+                y = re.search(r'(?<!\d)\d{4}(?!\d)', value).group()
+                m = re.search(r'(?<!\d)\d{2}(?!\d)', value).group()
+            except AttributeError:
+                print('format <command> [<year> <month> or <month> <year>]')
+                continue
+            
+            if 'create' in value:
+                print(create(y, m))
+            elif 'read' in value:
+                print(*read(y, m), sep='\n')
+            elif 'update' in value:
+                region = input('Region: ')
+                print(update(y, m, region))
+            elif 'del' in value:
+                region = input('Region: ')
+                print(delete(y, m, region))
+        else:
+            continue
+
+        print(f'Time spent: {(process_time() - start_time) // 60} minutes')
+        # ~ 2520 seconds
