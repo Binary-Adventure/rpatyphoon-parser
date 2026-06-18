@@ -1,30 +1,40 @@
 import requests
 import re
 import io
-import sqlite3
+import psycopg2
+from psycopg2.extras import execute_values
 import pdfplumber
 from bs4 import BeautifulSoup
-from os import path
 from time import process_time
 from itertools import chain
+from dotenv import load_dotenv
+import os
 
 
 
+load_dotenv()
 
 URL = "https://www.rpatyphoon.ru"
 URL = URL.rstrip('/')
-DATABASE = "rpatyphoon.db"
 
 
-db_path = path.join(path.abspath(path.dirname(__file__)), DATABASE)
+conn = psycopg2.connect(
+    host=os.getenv('DB_HOST'),
+    port=os.getenv('DB_PORT'),
+    database=os.getenv('DB_NAME'),
+    user=os.getenv('DB_USER'),
+    password=os.getenv('DB_PASSWORD')
+)
 
-conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
-conn.execute("PRAGMA journal_mode=WAL")
-conn.execute("PRAGMA synchronous=NORMAL")
-conn.execute("PRAGMA cache_size=-64000")
-conn.execute("PRAGMA temp_store=MEMORY")
+conn.autocommit = False
 
 cursor = conn.cursor()
+
+cursor.execute("DROP TABLE IF EXISTS air_data CASCADE")
+cursor.execute("DROP TABLE IF EXISTS month_data CASCADE")
+cursor.execute("DROP TABLE IF EXISTS regions CASCADE")
+conn.commit()
+
 
 cursor.execute('''CREATE TABLE IF NOT EXISTS regions (
     r_name TEXT NOT NULL,
@@ -37,11 +47,11 @@ cursor.execute('''CREATE TABLE IF NOT EXISTS month_data (
     year INTEGER NOT NULL,
     month INTEGER NOT NULL,
     r_idx INTEGER,
-    dep_date TEXT,
+    dep_date int4range,
     dep_days_to_meas INTEGER,
     dep_max REAL,
     dep_avg REAL,
-    vol_date TEXT,
+    vol_date int4range,
     vol_days_to_meas INTEGER,
     vol_max REAL,
     sb TEXT,
@@ -54,12 +64,12 @@ cursor.execute('''CREATE TABLE IF NOT EXISTS air_data (
     year INTEGER NOT NULL,
     month INTEGER NOT NULL,
     r_idx INTEGER,
-    dep_date TEXT,
+    dep_date int4range,
     dep_days_to_meas INTEGER,
     dep_max REAL,
     dep_avg REAL,
     dep_n_meas INTEGER,
-    vol_date TEXT,
+    vol_date int4range,
     vol_days_to_meas INTEGER,
     vol_max REAL,
     sb TEXT,
@@ -97,6 +107,16 @@ def get_links():
         return {}
 
 
+def parse_date_to_range(value):
+    if not value or value == '' or value == '-':
+        return None
+    if '-' in str(value) and len(str(value).split('-')) == 2:
+        start, end = str(value).split('-')
+        try:
+            return f'[{start},{end}]'
+        except ValueError:
+            return None
+
 def f_value(value):
     if not value or value == '' or value == '-':
         return None
@@ -120,13 +140,16 @@ def extract_data(pdf):
                 if len_row < 14 or not row[0].endswith('.'):
                     continue
 
+                if row[1] == '-':
+                    continue
+
                 try:
                     d = {
                         'r_name': row[1],
                         'r_idx': f_value(row[2]),
                         'lat': f_value(row[3]),
                         'lon': f_value(row[4]),
-                        'dep_date': f_value(row[5]),
+                        'dep_date': parse_date_to_range(row[5]),
                         'dep_days_to_meas': f_value(row[6]),
                         'dep_max': f_value(row[7]),
                         'dep_avg': f_value(row[8])
@@ -135,7 +158,7 @@ def extract_data(pdf):
                     if len_row == 14:
                         month.append({
                             **d,
-                            'vol_date': f_value(row[9]),
+                            'vol_date': parse_date_to_range(row[9]),
                             'vol_days_to_meas': f_value(row[10]),
                             'vol_max': f_value(row[11]),
                             'sb': f_value(row[12]),
@@ -145,7 +168,7 @@ def extract_data(pdf):
                         air.append({
                             **d,
                             'dep_n_meas': f_value(row[9]),
-                            'vol_date': f_value(row[10]),
+                            'vol_date': parse_date_to_range(row[10]),
                             'vol_days_to_meas': f_value(row[11]),
                             'vol_max': f_value(row[12]),
                             'sb': f_value(row[13]),
@@ -172,28 +195,30 @@ def get_bulletin(href):
 
 def fill_db():
     links = get_links()
-    conn.execute("BEGIN TRANSACTION")
     for period, href in reversed(links.items()):
         month_data, air_data = get_bulletin(href)
         year, month = period.split('-')
 
-        cursor.executemany('INSERT OR REPLACE INTO regions (r_name, r_idx, lat, lon) VALUES (?, ?, ?, ?)',
+        execute_values(cursor, 
+            'INSERT INTO regions (r_name, r_idx, lat, lon) VALUES %s ON CONFLICT (r_idx) DO UPDATE SET r_name=EXCLUDED.r_name, lat=EXCLUDED.lat, lon=EXCLUDED.lon',
             [(r['r_name'], r['r_idx'], r['lat'], r['lon']) 
                 for r in chain(month_data, air_data) if r['r_name'] and r['r_idx']])
 
-        cursor.executemany('''INSERT OR IGNORE INTO month_data 
+        execute_values(cursor, 
+            '''INSERT INTO month_data 
             (year, month, r_idx, dep_max, dep_avg, dep_date, dep_days_to_meas,
             vol_date, vol_days_to_meas, vol_max, sb, vol_avg)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            VALUES %s ON CONFLICT (year, month, r_idx) DO NOTHING''',
             [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
                 r['dep_date'], r['dep_days_to_meas'], r['vol_date'], 
                 r['vol_days_to_meas'], r['vol_max'], r['sb'], r['vol_avg'])
                 for r in month_data if r['r_idx']])
 
-        cursor.executemany('''INSERT OR IGNORE INTO air_data 
+        execute_values(cursor, 
+            '''INSERT INTO air_data 
             (year, month, r_idx, dep_max, dep_avg, dep_n_meas, dep_date, dep_days_to_meas,
             vol_date, vol_days_to_meas, vol_max, sb, vol_avg, vol_n_meas)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            VALUES %s ON CONFLICT (year, month, r_idx) DO NOTHING''',
             [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
                 r['dep_n_meas'], r['dep_date'], r['dep_days_to_meas'],
                 r['vol_date'], r['vol_days_to_meas'], r['vol_max'], 
@@ -219,23 +244,26 @@ def create(year, month):
         return 'No data'
     
     month_data, air_data = get_bulletin(links[period])
-    cursor.executemany('INSERT OR REPLACE INTO regions (r_name, r_idx, lat, lon) VALUES (?, ?, ?, ?)',
+    execute_values(cursor, 
+        'INSERT INTO regions (r_name, r_idx, lat, lon) VALUES %s ON CONFLICT (r_idx) DO UPDATE SET r_name=EXCLUDED.r_name, lat=EXCLUDED.lat, lon=EXCLUDED.lon',
         [(r['r_name'], r['r_idx'], r['lat'], r['lon']) 
             for r in chain(month_data, air_data) if r['r_name'] and r['r_idx']])
     
-    cursor.executemany('''INSERT OR IGNORE INTO month_data 
+    execute_values(cursor, 
+        '''INSERT INTO month_data 
         (year, month, r_idx, dep_max, dep_avg, dep_date, dep_days_to_meas,
         vol_date, vol_days_to_meas, vol_max, sb, vol_avg)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        VALUES %s ON CONFLICT (year, month, r_idx) DO NOTHING''',
         [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
             r['dep_date'], r['dep_days_to_meas'], r['vol_date'], 
             r['vol_days_to_meas'], r['vol_max'], r['sb'], r['vol_avg'])
             for r in month_data if r['r_idx']])
 
-    cursor.executemany('''INSERT OR IGNORE INTO air_data 
+    execute_values(cursor, 
+        '''INSERT INTO air_data 
         (year, month, r_idx, dep_max, dep_avg, dep_n_meas, dep_date, dep_days_to_meas,
         vol_date, vol_days_to_meas, vol_max, sb, vol_avg, vol_n_meas)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        VALUES %s ON CONFLICT (year, month, r_idx) DO NOTHING''',
         [(year, month, r['r_idx'], r['dep_max'], r['dep_avg'], 
             r['dep_n_meas'], r['dep_date'], r['dep_days_to_meas'],
             r['vol_date'], r['vol_days_to_meas'], r['vol_max'], 
@@ -246,46 +274,58 @@ def create(year, month):
     return 'done'
 
 
-def read(y, m):
-    month = cursor.execute('''SELECT *
-        FROM month_data m
-        WHERE m.year = ? AND m.month = ?''', (y, m)).fetchall()
-    air = cursor.execute('''SELECT *
-        FROM air_data a
-        WHERE a.year = ? AND a.month = ?''', (y, m)).fetchall()
-    return month + air
+def read(y, m, idx: int = None):
+    if idx:
+        cursor.execute('''SELECT r.*, m.* FROM regions r
+            LEFT JOIN month_data m ON r.r_idx = m.r_idx AND m.year = %s AND m.month = %s
+            WHERE r.r_idx = %s''', (y, m, idx))
+        month_result = cursor.fetchall()
+        cursor.execute('''SELECT r.*, a.* FROM regions r
+            LEFT JOIN air_data a ON r.r_idx = a.r_idx AND a.year = %s AND a.month = %s
+            WHERE r.r_idx = %s''', (y, m, idx))
+        air_result = cursor.fetchall()
+        return month_result, air_result
+    
+    cursor.execute('''SELECT r.*, m.* FROM regions r
+        JOIN month_data m ON r.r_idx = m.r_idx
+        WHERE m.year = %s AND m.month = %s''', (y, m))
+    months = cursor.fetchall()
+    cursor.execute('''SELECT r.*, a.* FROM regions r
+        JOIN air_data a ON r.r_idx = a.r_idx
+        WHERE a.year = %s AND a.month = %s''', (y, m))
+    airs = cursor.fetchall()
+    return months, airs
 
 
 def update(y, m, r_idx, **kwargs):
-    try:
-        if kwargs['vol_n_meas']:
-            cursor.execute('''UPDATE air_data SET dep_max = ?, dep_avg = ?, 
-                vol_max = ?, vol_avg = ? WHERE year = ? AND month = ? AND r_idx = ?''',
-                (kwargs['dep_max'], kwargs['dep_avg'],
-                kwargs['vol_max'], kwargs['vol_avg'], y, m, r_idx))
-        else:
-            cursor.execute('''UPDATE month_data SET dep_max = ?, dep_avg = ?, 
-                vol_max = ?, vol_avg = ? WHERE year = ? AND month = ? AND r_idx = ?''',
-                (kwargs['dep_max'], kwargs['dep_avg'],
-                kwargs['vol_max'], kwargs['vol_avg'], y, m, r_idx))
-        conn.commit()
-        return 'updated'
-    except Exception:
-        return 'not updated'
+    cursor.execute("SELECT 1 FROM air_data WHERE year = %s AND month = %s AND r_idx = %s", (y, m, r_idx))
+    is_air = cursor.fetchone() is not None
+    
+    if is_air:
+        set_clause = ', '.join(f"{k} = %s" for k in kwargs.keys())
+        cursor.execute("UPDATE air_data SET %s WHERE year = %s AND month = %s AND r_idx = %s",
+                      (set_clause, *kwargs.values(), y, m, r_idx))
+    else:
+        set_clause = ', '.join(f"{k} = %s" for k in kwargs.keys())
+        cursor.execute("UPDATE month_data SET %s WHERE year = %s AND month = %s AND r_idx = %s",
+                      (set_clause, *kwargs.values(), y, m, r_idx))
+    conn.commit()
+    return 'updated' if cursor.rowcount > 0 else 'not found'
 
 
 def delete(y, m, r_idx=None):
-    try:
-        if r_idx:
-            cursor.execute("DELETE FROM month_data WHERE year = ? AND month = ? AND r_idx = ?", (y, m, r_idx))
-            cursor.execute("DELETE FROM air_data WHERE year = ? AND month = ? AND r_idx = ?", (y, m, r_idx))
-        else:
-            cursor.execute("DELETE FROM month_data WHERE year = ? AND month = ?", (y, m))
-            cursor.execute("DELETE FROM air_data WHERE year = ? AND month = ?", (y, m))
-        conn.commit()
-        return 'deleted'
-    except Exception:
-        return 'not deleted'
+    if r_idx:
+        cursor.execute("DELETE FROM month_data WHERE year = %s AND month = %s AND r_idx = %s", (y, m, r_idx))
+        count1 = cursor.rowcount
+        cursor.execute("DELETE FROM air_data WHERE year = %s AND month = %s AND r_idx = %s", (y, m, r_idx))
+        count2 = cursor.rowcount
+    else:
+        cursor.execute("DELETE FROM month_data WHERE year = %s AND month = %s", (y, m))
+        count1 = cursor.rowcount
+        cursor.execute("DELETE FROM air_data WHERE year = %s AND month = %s", (y, m))
+        count2 = cursor.rowcount
+    conn.commit()
+    return f'deleted {count1 + count2} rows' if count1 + count2 > 0 else 'not found'
 
 
 if __name__ == "__main__":
@@ -318,7 +358,8 @@ del - clear row'''
             if 'create' in value:
                 print(create(y, m))
             elif 'read' in value:
-                print(*read(y, m), sep='\n')
+                r_idx = input('Region index: ')
+                print(read(y, m, idx=r_idx), sep='\n')
             elif 'update' in value:
                 region = input('Region: ')
                 print(update(y, m, region))
@@ -329,4 +370,3 @@ del - clear row'''
             continue
 
         print(f'Time spent: {(process_time() - start_time) // 60} minutes')
-        # ~ 2520 seconds
