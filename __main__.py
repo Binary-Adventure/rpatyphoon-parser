@@ -5,19 +5,18 @@ import psycopg2
 from psycopg2.extras import execute_values
 import pdfplumber
 from bs4 import BeautifulSoup
-from time import process_time
 from itertools import chain
 from dotenv import load_dotenv
+from time import process_time
 import os
 
-# ! not working because date range is broken
-raise "shit date-range"
+
 
 load_dotenv()
 
 URL = "https://www.rpatyphoon.ru"
 URL = URL.rstrip('/')
-INVALID_TABLES = {'2023': ('09',), '2013': ('05',)}
+INVALID_TABLES = {'2023': ('09',)} # , '2013': ('05',)
 
 
 conn = psycopg2.connect(
@@ -56,14 +55,9 @@ cursor.execute('''CREATE TABLE IF NOT EXISTS regions (
 cursor.execute('''CREATE TABLE IF NOT EXISTS month_data (
     date DATE NOT NULL,
     r_idx INTEGER,
-    dep_date daterange,
-    dep_days_to_meas INTEGER,
     dep_max REAL,
     dep_avg REAL,
-    vol_date daterange,
-    vol_days_to_meas INTEGER,
     vol_max REAL,
-    sb TEXT,
     vol_avg REAL,
     PRIMARY KEY (date, r_idx),
     FOREIGN KEY (r_idx) REFERENCES regions(r_idx)
@@ -72,17 +66,10 @@ cursor.execute('''CREATE TABLE IF NOT EXISTS month_data (
 cursor.execute('''CREATE TABLE IF NOT EXISTS air_data (
     date DATE NOT NULL,
     r_idx INTEGER,
-    dep_date daterange,
-    dep_days_to_meas INTEGER,
     dep_max REAL,
     dep_avg REAL,
-    dep_n_meas INTEGER,
-    vol_date daterange,
-    vol_days_to_meas INTEGER,
     vol_max REAL,
-    sb TEXT,
     vol_avg REAL,
-    vol_n_meas INTEGER,
     PRIMARY KEY (date, r_idx),
     FOREIGN KEY (r_idx) REFERENCES regions(r_idx)
 )''')
@@ -114,19 +101,6 @@ def get_links():
 
 links = get_links()
 
-def parse_date_to_range(value, year, month):
-    if not value or value == '' or value == '-':
-        return None
-    if '-' in str(value) and len(str(value).split('-')) == 2:
-        start, end = str(value).split('-')
-        try:
-            start_date = f"{year}-{month}-{int(start):02d}"
-            end_date = f"{year}-{month}-{int(end):02d}"
-            return f'[{start_date},{end_date}]'
-        except (ValueError, TypeError):
-            return None
-    return None
-
 def f_value(value):
     if not value or value == '' or value == '-':
         return None
@@ -137,9 +111,8 @@ def f_value(value):
     except (ValueError, AttributeError):
         return value
 
-
-
-def extract_invalid_data(pdf, date: tuple):
+# ! chunk of shit
+def extract_invalid_data(pdf):
     month, air = [], []
     buffer = []
     for page in pdf.pages[3:]:
@@ -149,19 +122,19 @@ def extract_invalid_data(pdf, date: tuple):
             for row in table:
                 if row[0] is None:
                     continue
-                if not row[1] or row[1] == '-':
-                    continue
                 if row[0].endswith('.'):
                     row_num = row[0][:-1]
                     if row_num.isdigit():
                         row_num = int(row_num)
                     else: continue
 
+                    if row[1] == 'Обнинск':
+                        print(row)
+
                     if row_num == 1 and buffer:
-                        len_buff = len(buffer)
-                        if len_buff > 150:
+                        if not month:
                             month = buffer.copy()
-                        elif len_buff < 100:
+                        else:
                             air = buffer.copy()
                         buffer = []
                     
@@ -171,42 +144,36 @@ def extract_invalid_data(pdf, date: tuple):
                             'r_idx': f_value(row[2]),
                             'lat': f_value(row[3]),
                             'lon': f_value(row[4]),
-                            'dep_date': parse_date_to_range(row[5], date[0], date[1]),
-                            'dep_days_to_meas': f_value(row[6]),
                             'dep_max': f_value(row[7]),
                             'dep_avg': f_value(row[8]),
-                            'dep_n_meas': None,
-                            'vol_date': parse_date_to_range(row[9], date[0], date[1]),
-                            'vol_days_to_meas': f_value(row[10]),
                             'vol_max': f_value(row[11]),
-                            'sb': f_value(row[12]),
-                            'vol_avg': f_value(row[13]),
-                            'vol_n_meas': None
+                            'vol_avg': f_value(row[13])
                         })
                     except (AttributeError, IndexError) as e:
                         print(f'Error parsing row {row[0]}: {e}')
                         continue
     if buffer:
-        len_buff = len(buffer)
-        if len_buff > 150:
+        if not month:
             month = buffer.copy()
-        elif len_buff < 100:
+        else:
             air = buffer.copy()
 
     return month, air
 
-def extract_data(pdf, date: tuple):
+def extract_data(pdf):
     month, air = [], []
     for page in pdf.pages[3:]:
         tables = page.extract_tables()
         if not tables: continue
         for table in tables:
             for row in table:
-                len_row = len(row)
                 if row[0] is None:
                     continue
                 if not row[0].endswith('.'):
                     continue
+                if row[1] == '-':
+                    continue
+                print(row)
 
                 try:
                     d = {
@@ -214,31 +181,21 @@ def extract_data(pdf, date: tuple):
                         'r_idx': f_value(row[2]),
                         'lat': f_value(row[3]),
                         'lon': f_value(row[4]),
-                        'dep_date': parse_date_to_range(row[5], date[0], date[1]),
-                        'dep_days_to_meas': f_value(row[6]),
                         'dep_max': f_value(row[7]),
                         'dep_avg': f_value(row[8])
                     }
                     
-                    if len_row == 14:
+                    if len(row) == 14:
                         month.append({
                             **d,
-                            'vol_date': parse_date_to_range(row[9], date[0], date[1]),
-                            'vol_days_to_meas': f_value(row[10]),
                             'vol_max': f_value(row[11]),
-                            'sb': f_value(row[12]),
                             'vol_avg': f_value(row[13])
                         })
-                    elif len_row == 16:
+                    elif len(row) == 16:
                         air.append({
                             **d,
-                            'dep_n_meas': f_value(row[9]),
-                            'vol_date': parse_date_to_range(row[10], date[0], date[1]),
-                            'vol_days_to_meas': f_value(row[11]),
                             'vol_max': f_value(row[12]),
-                            'sb': f_value(row[13]),
-                            'vol_avg': f_value(row[14]),
-                            'vol_n_meas': f_value(row[15])
+                            'vol_avg': f_value(row[14])
                         })
 
                 except AttributeError:
@@ -256,9 +213,9 @@ def get_bulletin(href, year, month):
     response.raise_for_status()
     with pdfplumber.open(io.BytesIO(response.content)) as pdf:
         if year in INVALID_TABLES and month in INVALID_TABLES[year]:
-            return extract_invalid_data(pdf, (year, month,))
-        else:
-            return extract_data(pdf, (year, month,))
+
+            return extract_invalid_data(pdf)
+        return extract_data(pdf)
 
 
 def fill_db():
@@ -275,23 +232,16 @@ def fill_db():
 
         execute_values(cursor, 
             '''INSERT INTO month_data 
-            (date, r_idx, dep_date, dep_days_to_meas, dep_max, dep_avg,
-            vol_date, vol_days_to_meas, vol_max, sb, vol_avg)
+            (date, r_idx, dep_max, dep_avg, vol_max, vol_avg)
             VALUES %s ON CONFLICT (date, r_idx) DO NOTHING''',
-            [(date, r['r_idx'], r['dep_date'], r['dep_days_to_meas'], 
-                r['dep_max'], r['dep_avg'], r['vol_date'], r['vol_days_to_meas'], 
-                r['vol_max'], r['sb'], r['vol_avg'])
+            [(date, r['r_idx'], r['dep_max'], r['dep_avg'], r['vol_max'], r['vol_avg'])
                 for r in month_data if r['r_idx']])
 
         execute_values(cursor, 
             '''INSERT INTO air_data 
-            (date, r_idx, dep_date, dep_days_to_meas, dep_max, dep_avg, dep_n_meas,
-            vol_date, vol_days_to_meas, vol_max, sb, vol_avg, vol_n_meas)
+            (date, r_idx, dep_max, dep_avg, vol_max, vol_avg)
             VALUES %s ON CONFLICT (date, r_idx) DO NOTHING''',
-            [(date, r['r_idx'], r['dep_date'], r['dep_days_to_meas'], 
-                r['dep_max'], r['dep_avg'], r['dep_n_meas'],
-                r['vol_date'], r['vol_days_to_meas'], r['vol_max'], 
-                r['sb'], r['vol_avg'], r['vol_n_meas'])
+            [(date, r['r_idx'], r['dep_max'], r['dep_avg'], r['vol_max'], r['vol_avg'])
                 for r in air_data if r['r_idx']])
 
         conn.commit()
@@ -314,23 +264,16 @@ def create(year, month):
 
     execute_values(cursor, 
         '''INSERT INTO month_data 
-        (date, r_idx, dep_date, dep_days_to_meas, dep_max, dep_avg,
-        vol_date, vol_days_to_meas, vol_max, sb, vol_avg)
+        (date, r_idx, dep_max, dep_avg, vol_max, vol_avg)
         VALUES %s ON CONFLICT (date, r_idx) DO NOTHING''',
-        [(date, r['r_idx'], r['dep_date'], r['dep_days_to_meas'], 
-            r['dep_max'], r['dep_avg'], r['vol_date'], r['vol_days_to_meas'], 
-            r['vol_max'], r['sb'], r['vol_avg'])
+        [(date, r['r_idx'], r['dep_max'], r['dep_avg'], r['vol_max'], r['vol_avg'])
             for r in month_data if r['r_idx']])
     
     execute_values(cursor, 
         '''INSERT INTO air_data 
-        (date, r_idx, dep_date, dep_days_to_meas, dep_max, dep_avg, dep_n_meas,
-        vol_date, vol_days_to_meas, vol_max, sb, vol_avg, vol_n_meas)
+        (date, r_idx, dep_max, dep_avg, vol_max, vol_avg)
         VALUES %s ON CONFLICT (date, r_idx) DO NOTHING''',
-        [(date, r['r_idx'], r['dep_date'], r['dep_days_to_meas'], 
-            r['dep_max'], r['dep_avg'], r['dep_n_meas'],
-            r['vol_date'], r['vol_days_to_meas'], r['vol_max'], 
-            r['sb'], r['vol_avg'], r['vol_n_meas'])
+        [(date, r['r_idx'], r['dep_max'], r['dep_avg'], r['vol_max'], r['vol_avg'])
             for r in air_data if r['r_idx']])
     
     conn.commit()
@@ -338,24 +281,25 @@ def create(year, month):
 
 
 def read(y, m, idx: int = None):
+    date = f"{y}-{m}-01"
     if idx:
         cursor.execute('''SELECT r.*, m.* FROM regions r
-            LEFT JOIN month_data m ON r.r_idx = m.r_idx AND m.year = %s AND m.month = %s
-            WHERE r.r_idx = %s''', (y, m, idx))
+            LEFT JOIN month_data m ON r.r_idx = m.r_idx AND m.date = %s
+            WHERE r.r_idx = %s''', (date, idx))
         month_result = cursor.fetchall()
         cursor.execute('''SELECT r.*, a.* FROM regions r
-            LEFT JOIN air_data a ON r.r_idx = a.r_idx AND a.year = %s AND a.month = %s
-            WHERE r.r_idx = %s''', (y, m, idx))
+            LEFT JOIN air_data a ON r.r_idx = a.r_idx AND a.date = %s
+            WHERE r.r_idx = %s''', (date, idx))
         air_result = cursor.fetchall()
         return month_result, air_result
     
     cursor.execute('''SELECT r.*, m.* FROM regions r
         JOIN month_data m ON r.r_idx = m.r_idx
-        WHERE m.year = %s AND m.month = %s''', (y, m))
+        WHERE m.date = %s''', (date,))
     months = cursor.fetchall()
     cursor.execute('''SELECT r.*, a.* FROM regions r
         JOIN air_data a ON r.r_idx = a.r_idx
-        WHERE a.year = %s AND a.month = %s''', (y, m))
+        WHERE a.date = %s''', (date,))
     airs = cursor.fetchall()
     return months, airs
 
