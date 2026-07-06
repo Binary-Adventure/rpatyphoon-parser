@@ -2,6 +2,7 @@ import requests
 import re
 import io
 import psycopg2
+import pandas as pd
 from psycopg2.extras import execute_values
 import pdfplumber
 from bs4 import BeautifulSoup
@@ -16,7 +17,8 @@ load_dotenv()
 
 URL = "https://www.rpatyphoon.ru"
 URL = URL.rstrip('/')
-INVALID_TABLES = {'2023': ('09',)} # , '2013': ('05',)
+INVALID_TABLES = {'2023': ('09',)}
+EXCEL_PATH = os.path.join(os.path.abspath(os.path.dirname(__file__)), "excel_tables\\")
 
 
 conn = psycopg2.connect(
@@ -128,9 +130,6 @@ def extract_invalid_data(pdf):
                         row_num = int(row_num)
                     else: continue
 
-                    if row[1] == 'Обнинск':
-                        print(row)
-
                     if row_num == 1 and buffer:
                         if not month:
                             month = buffer.copy()
@@ -173,7 +172,6 @@ def extract_data(pdf):
                     continue
                 if row[1] == '-':
                     continue
-                print(row)
 
                 try:
                     d = {
@@ -213,14 +211,64 @@ def get_bulletin(href, year, month):
     response.raise_for_status()
     with pdfplumber.open(io.BytesIO(response.content)) as pdf:
         if year in INVALID_TABLES and month in INVALID_TABLES[year]:
-
             return extract_invalid_data(pdf)
         return extract_data(pdf)
 
 
+
+def fill_excel():
+    for period, href in links.items():
+        year, month = period.split('-')
+        month_data, air_data = get_bulletin(href, year, month)
+
+        if not os.path.exists(EXCEL_PATH): os.mkdir(EXCEL_PATH)
+
+        with pd.ExcelWriter(f'{EXCEL_PATH}{period}.xlsx') as writer:
+            df_month = pd.DataFrame(month_data)
+            df_air = pd.DataFrame(air_data)
+            df_month.to_excel(writer, sheet_name="month", index=False)
+            df_air.to_excel(writer, sheet_name="air", index=False)
+
+    return 'excel tables is filled'
+
+
+def excel_to_db():
+    for table in os.listdir(EXCEL_PATH):
+        with open(EXCEL_PATH + table, 'rb') as f:
+            df_month = pd.read_excel(f, sheet_name='month')
+            df_air = pd.read_excel(f, sheet_name='air')
+            date = "{}-{}-01".format(*(table.removesuffix('.xlsx')).split('-'))
+
+            month_data = df_month.to_dict('records')
+            air_data = df_air.to_dict('records')
+
+            execute_values(cursor,
+                'INSERT INTO regions (r_name, r_idx, lat, lon) VALUES %s ON CONFLICT (r_idx) DO UPDATE SET r_name=EXCLUDED.r_name, lat=EXCLUDED.lat, lon=EXCLUDED.lon',
+                [(r['r_name'], r['r_idx'], r['lat'], r['lon'])
+                    for r in chain(month_data, air_data) if r.get('r_name') and r.get('r_idx')])
+
+            execute_values(cursor,
+                '''INSERT INTO month_data
+                (date, r_idx, dep_max, dep_avg, vol_max, vol_avg)
+                VALUES %s ON CONFLICT (date, r_idx) DO NOTHING''',
+                [(date, r['r_idx'], r.get('dep_max'), r.get('dep_avg'), r.get('vol_max'), r.get('vol_avg'))
+                    for r in month_data if r.get('r_idx')])
+
+            execute_values(cursor,
+                '''INSERT INTO air_data
+                (date, r_idx, dep_max, dep_avg, vol_max, vol_avg)
+                VALUES %s ON CONFLICT (date, r_idx) DO NOTHING''',
+                [(date, r['r_idx'], r.get('dep_max'), r.get('dep_avg'), r.get('vol_max'), r.get('vol_avg'))
+                    for r in air_data if r.get('r_idx')])
+
+            conn.commit()
+    return 'db is loaded from excel'
+
+
+
+
 def fill_db():
-    # links = get_links()
-    for period, href in reversed(links.items()):
+    for period, href in links.items():
         year, month = period.split('-')
         month_data, air_data = get_bulletin(href, year, month)
         date = f"{period}-01"
@@ -249,7 +297,6 @@ def fill_db():
 
 
 def create(year, month):
-    # links = get_links()
     period = f"{year}-{month}"
     if period not in links:
         return 'No data'
@@ -336,47 +383,49 @@ def delete(y, m, r_idx=None):
 
 
 if __name__ == "__main__":
-    commands = '''fill_db - fill db
-clear - full clear db
-remove - remove tables with new structure
-create - add row
-read - get row
-update - update row
-del - clear row'''
+    # print(fill_excel())
+    print(excel_to_db())
+#     commands = '''fill_db - fill db
+# clear - full clear db
+# remove - remove tables with new structure
+# create - add row
+# read - get row
+# update - update row
+# del - clear row'''
     
-    while True:
-        try:
-            value = input(f'{commands}\n ? Enter a command - ')
-            start_time = process_time()
-        except KeyboardInterrupt:
-            exit()
+#     while True:
+#         try:
+#             value = input(f'{commands}\n ? Enter a command - ')
+#             start_time = process_time()
+#         except KeyboardInterrupt:
+#             exit()
         
-        if 'rm' in value:
-            print(remove_tables())
-        elif 'fill_db' in value:
-            print(fill_db())
-        elif 'clr' in value:
-            print(clear_db())
-        elif 'create' in value or 'read' in value or 'upt' in value or 'del' in value:
-            try:
-                y = re.search(r'(?<!\d)\d{4}(?!\d)', value).group()
-                m = re.search(r'(?<!\d)\d{2}(?!\d)', value).group()
-            except AttributeError:
-                print('format <command> [<year> <month> or <month> <year>]')
-                continue
+#         if 'rm' in value:
+#             print(remove_tables())
+#         elif 'fill_db' in value:
+#             print(fill_db())
+#         elif 'clr' in value:
+#             print(clear_db())
+#         elif 'create' in value or 'read' in value or 'upt' in value or 'del' in value:
+#             try:
+#                 y = re.search(r'(?<!\d)\d{4}(?!\d)', value).group()
+#                 m = re.search(r'(?<!\d)\d{2}(?!\d)', value).group()
+#             except AttributeError:
+#                 print('format <command> [<year> <month> or <month> <year>]')
+#                 continue
             
-            if 'create' in value:
-                print(create(y, m))
-            elif 'read' in value:
-                r_idx = input('Region index: ')
-                print(read(y, m, idx=r_idx), sep='\n')
-            elif 'upt' in value:
-                region = input('Region: ')
-                print(update(y, m, region))
-            elif 'del' in value:
-                region = input('Region: ')
-                print(delete(y, m, region))
-        else:
-            continue
+#             if 'create' in value:
+#                 print(create(y, m))
+#             elif 'read' in value:
+#                 r_idx = input('Region index: ')
+#                 print(read(y, m, idx=r_idx), sep='\n')
+#             elif 'upt' in value:
+#                 region = input('Region: ')
+#                 print(update(y, m, region))
+#             elif 'del' in value:
+#                 region = input('Region: ')
+#                 print(delete(y, m, region))
+#         else:
+#             continue
 
-        print(f'Time spent: {(process_time() - start_time):2}')
+#         print(f'Time spent: {(process_time() - start_time):2}')
