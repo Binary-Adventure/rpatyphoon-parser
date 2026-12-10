@@ -4,9 +4,9 @@
 
 226 PDF bulletins from rpatyphoon.ru, repaired and loaded into PostgreSQL.
 
+[![tests](https://github.com/Binary-Adventure/rpatyphoon-parser/actions/workflows/tests.yml/badge.svg)](https://github.com/Binary-Adventure/rpatyphoon-parser/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3da639?style=flat-square)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab?style=flat-square&logo=python&logoColor=white)](requirements.txt)
-[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 
 [English](README.md) · [Русский](README.ru.md)
 
@@ -15,6 +15,8 @@
 I needed the radioactive fallout data from [rpatyphoon.ru](https://www.rpatyphoon.ru/products/pollution-media.php) and the site only publishes it as monthly PDFs. This turns 226 of those bulletins into PostgreSQL tables, and repairs the cells the PDFs get wrong on the way.
 
 288 stations, 42,579 `MONTH` rows, 13,234 `AIR` rows, 2008-01 to 2026-10. Every number here comes from running the tool on the cache, not from a spreadsheet.
+
+That is every bulletin the site has published so far; `cache` picks up new ones as they appear.
 
 ![The loaded database in psql: row counts, five months of station 22217, database size](docs/psql-query.png)
 

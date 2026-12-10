@@ -4,9 +4,9 @@
 
 226 PDF-бюллетеней с rpatyphoon.ru, починенных и загруженных в PostgreSQL.
 
+[![tests](https://github.com/Binary-Adventure/rpatyphoon-parser/actions/workflows/tests.yml/badge.svg)](https://github.com/Binary-Adventure/rpatyphoon-parser/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3da639?style=flat-square)](LICENSE)
 [![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab?style=flat-square&logo=python&logoColor=white)](requirements.txt)
-[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 
 [English](README.md) · [Русский](README.ru.md)
 
@@ -15,6 +15,8 @@
 Мне понадобились данные о радиоактивном загрязнении с [rpatyphoon.ru](https://www.rpatyphoon.ru/products/pollution-media.php), а сайт публикует их только месячными PDF-бюллетенями. Этот парсер превращает 226 таких бюллетеней в таблицы PostgreSQL и попутно чинит то, что в PDF испорчено.
 
 288 станций, 42 579 строк `MONTH`, 13 234 строки `AIR`, с 2008-01 по 2026-10. Все числа получены прогоном инструмента по кэшу, а не переписаны из таблички.
+
+Это все бюллетени, которые сайт уже опубликовал; новые `cache` подхватывает по мере появления.
 
 ![Загруженная база в psql: число строк, пять месяцев станции 22217, размер базы](docs/psql-query.png)
 
