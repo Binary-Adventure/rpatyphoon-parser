@@ -129,3 +129,7 @@ tests/test_parse_bulletin.py
 Copy `source/.env.example` to `source/.env`; the real `.env` is ignored by git.
 
 </details>
+
+## License
+
+MIT, see [LICENSE](LICENSE).

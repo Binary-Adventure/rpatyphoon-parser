@@ -129,3 +129,7 @@ tests/test_parse_bulletin.py
 Скопируй `source/.env.example` в `source/.env`; настоящий `.env` в git не попадает.
 
 </details>
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE).
