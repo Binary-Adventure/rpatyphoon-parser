@@ -1,10 +1,22 @@
+<div align="center">
+
 # rpatyphoon-parser
+
+226 PDF bulletins from rpatyphoon.ru, repaired and loaded into PostgreSQL.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-3da639?style=flat-square)](LICENSE)
+[![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab?style=flat-square&logo=python&logoColor=white)](requirements.txt)
+[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+
+[English](README.md) · [Русский](README.ru.md)
+
+</div>
 
 I needed the radioactive fallout data from [rpatyphoon.ru](https://www.rpatyphoon.ru/products/pollution-media.php) and the site only publishes it as monthly PDFs. This turns 226 of those bulletins into PostgreSQL tables, and repairs the cells the PDFs get wrong on the way.
 
 288 stations, 42,579 `MONTH` rows, 13,234 `AIR` rows, 2008-01 to 2026-10. Every number here comes from running the tool on the cache, not from a spreadsheet.
 
-Русская версия: [README.ru.md](README.ru.md).
+![The loaded database in psql: row counts, five months of station 22217, database size](docs/psql-query.png)
 
 ## Run it
 
@@ -95,8 +107,8 @@ Sampling days are stored as `int4range`. Both data tables have an index on `(yea
 
 ## Known issues
 
-- `load` has never been run end to end against PostgreSQL. Try an empty database first.
-- 2023-10 has one `AIR` row without a station name, and the fallback does not cover it; the row is kept with `r_name = NULL`.
+- `load` runs end to end on a fresh database (checked on PostgreSQL 18: 226 bulletins, none skipped, 288 stations). Point it at an empty database. On a database that already holds the older v4 schema the tables stay as they are and `load` fails on the first index, so drop the three tables first.
+- 2023-10 has one `AIR` row whose station name is empty in the source. It loads anyway: `regions` takes the name from the other 97 bulletins of that station (34630, Ростов-на-Дону).
 - 67 rows have the average above the maximum. That is in the source, kept as is, reported by `validate`.
 - The quick start is written for Windows. macOS and Linux are untested.
 

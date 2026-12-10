@@ -1,10 +1,22 @@
+<div align="center">
+
 # rpatyphoon-parser
+
+226 PDF-бюллетеней с rpatyphoon.ru, починенных и загруженных в PostgreSQL.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-3da639?style=flat-square)](LICENSE)
+[![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab?style=flat-square&logo=python&logoColor=white)](requirements.txt)
+[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-336791?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+
+[English](README.md) · [Русский](README.ru.md)
+
+</div>
 
 Мне понадобились данные о радиоактивном загрязнении с [rpatyphoon.ru](https://www.rpatyphoon.ru/products/pollution-media.php), а сайт публикует их только месячными PDF-бюллетенями. Этот парсер превращает 226 таких бюллетеней в таблицы PostgreSQL и попутно чинит то, что в PDF испорчено.
 
 288 станций, 42 579 строк `MONTH`, 13 234 строки `AIR`, с 2008-01 по 2026-10. Все числа получены прогоном инструмента по кэшу, а не переписаны из таблички.
 
-English version: [README.md](README.md).
+![Загруженная база в psql: число строк, пять месяцев станции 22217, размер базы](docs/psql-query.png)
 
 ## Запуск
 
@@ -95,8 +107,8 @@ air_data    year, month, r_idx, seq (PK)   то же плюс dep_n_meas, vol_n_
 
 ## Известные проблемы
 
-- Шаг `load` ни разу не прогонялся на настоящем PostgreSQL целиком. Первый запуск — на пустой базе.
-- В 2023-10 одна строка `AIR` без названия станции, запасной вариант её не покрывает; строка остаётся с `r_name = NULL`.
+- Шаг `load` прогнан целиком на пустой базе (PostgreSQL 18: 226 бюллетеней, ни один не пропущен, 288 станций). Запускать на пустой базе. Если в базе уже лежит старая схема v4, таблицы останутся как есть и `load` упадёт на первом индексе — сначала удали три таблицы.
+- В 2023-10 в одной строке `AIR` пустое название станции. Она всё равно грузится: имя в `regions` берётся из остальных 97 бюллетеней этой станции (34630, Ростов-на-Дону).
 - В 67 строках среднее больше максимума. Это данные источника: грузятся как есть, `validate` их показывает.
 - Быстрый старт написан под Windows. macOS и Linux не проверялись.
 
