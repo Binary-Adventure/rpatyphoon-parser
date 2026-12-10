@@ -18,7 +18,7 @@ I needed the radioactive fallout data from [rpatyphoon.ru](https://www.rpatyphoo
 
 That is every bulletin the site has published so far; `cache` picks up new ones as they appear.
 
-![The loaded database in psql: row counts, five months of station 22217, database size](docs/psql-query.png)
+![pgAdmin connected to the loaded database: 12 stations with all 226 bulletins each](docs/pgadmin-query.png)
 
 ## Run it
 
